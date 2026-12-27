@@ -30,9 +30,29 @@ FIELDS = {
     "stock_units": ("المخزون الحالي", ["المخزون الحالي", "المخزون", "مخزون", "stock", "inventory", "on hand"]),
     "waiting_orders": ("طلبات معلّقة", ["طلبات معلقة", "طلبات معلّقة", "طلبات غير ملباة", "backorder", "waiting orders", "pending orders"]),
     "drop_pct": ("نقص المبيعات لو رفعت السعر 10%", ["نقص المبيعات لو رفعت السعر 10%", "حساسية السعر", "حساسية", "drop", "price sensitivity"]),
+    "shipment": ("الشحنة", ["الشحنة", "رقم الشحنة", "اسم الشحنة", "shipment", "shipment id", "container"]),
+    "ship_qty": ("كمية الشحنة", ["كمية الشحنة", "الكمية المستوردة", "كمية الاستيراد", "ship qty", "shipment qty", "qty"]),
+    "weight": ("الوزن للوحدة (كجم)", ["الوزن للوحدة (كجم)", "الوزن", "وزن الوحدة", "weight", "kg"]),
+    "volume": ("الحجم للوحدة (م³)", ["الحجم للوحدة (م³)", "الحجم", "حجم الوحدة", "volume", "cbm", "m3"]),
+}
+TEXT_FIELDS = ("name", "origin", "shipment")
+
+# طرق توزيع تكاليف الشحنة
+METHODS = {"value": "بالقيمة", "weight": "بالوزن", "volume": "بالحجم", "units": "بالعدد"}
+_METHOD_SYN = {"value": "value", "weight": "weight", "volume": "volume", "units": "units", "unit": "units", "count": "units",
+               "قيمه": "value", "بالقيمه": "value", "وزن": "weight", "بالوزن": "weight", "حجم": "volume", "بالحجم": "volume",
+               "عدد": "units", "بالعدد": "units", "كميه": "units"}
+
+# أعمدة جدول الشحنات
+SHIP_FIELDS = {
+    "name": ("الشحنة", ["الشحنة", "اسم الشحنة", "رقم الشحنة", "shipment", "name"]),
+    "origin": ("بلد المنشأ", ["بلد المنشأ", "المنشأ", "البلد", "origin", "country"]),
+    "freight_total": ("إجمالي الشحن", ["إجمالي الشحن", "اجمالي الشحن", "الشحن", "تكلفة الشحن", "freight", "freight total", "shipping"]),
+    "other_total": ("تخليص وترحيل (إجمالي)", ["تخليص وترحيل (إجمالي)", "التخليص", "تخليص", "ترحيل", "مصاريف اخرى", "other", "clearance", "handling"]),
+    "method": ("طريقة التوزيع", ["طريقة التوزيع", "التوزيع", "طريقة", "method", "allocation"]),
 }
 REQUIRED = ["name", "selling_price", "unit_cost", "monthly_units"]
-NUMERIC = [k for k in FIELDS if k not in ("name", "origin")]
+NUMERIC = [k for k in FIELDS if k not in TEXT_FIELDS]
 LOCAL_WORDS = {"", "محلي", "محلى", "السعودية", "المملكة", "local", "ksa", "saudi", "saudi arabia"}
 
 DEFAULT_DROP = 15.0
@@ -82,7 +102,7 @@ def rows_from_dataframe(df):
         p = {}
         for col, k in mapping.items():
             v = row[col]
-            if k in ("name", "origin"):
+            if k in TEXT_FIELDS:
                 p[k] = "" if v is None or (isinstance(v, float) and math.isnan(v)) else str(v).strip()
             else:
                 p[k] = to_number(v)
@@ -98,10 +118,116 @@ def rows_from_dataframe(df):
             problems.append(f"«{p['name']}»: أرقامه غير منطقية (سعر أو كمية سالبة أو صفرية)، فتجاهلته.")
             continue
         p.setdefault("origin", "")
+        p.setdefault("shipment", "")
         products.append(p)
     if not products and not problems:
         problems.append("لم أجد منتجات في الجدول.")
     return products, problems
+
+
+_SHIP_SYN = {}
+for _k, (_label, _syns) in SHIP_FIELDS.items():
+    for _s in [_label] + _syns:
+        _SHIP_SYN[_norm(_s)] = _k
+
+
+def shipments_from_dataframe(df):
+    """جدول الشحنات: كل صف شحنة فيها إجمالي الشحن وطريقة التوزيع."""
+    mapping, used = {}, set()
+    for c in df.columns:
+        k = _SHIP_SYN.get(_norm(c))
+        if k and k not in used:
+            mapping[c] = k
+            used.add(k)
+    problems, out = [], []
+    if "name" not in used or "freight_total" not in used:
+        if len(df.columns) and len(df.dropna(how="all")):
+            problems.append("جدول الشحنات يحتاج عمودي «الشحنة» و«إجمالي الشحن».")
+        return [], problems
+    for _, row in df.iterrows():
+        d = {}
+        for col, k in mapping.items():
+            v = row[col]
+            if k in ("name", "origin"):
+                d[k] = "" if v is None or (isinstance(v, float) and math.isnan(v)) else str(v).strip()
+            elif k == "method":
+                raw = "" if v is None or (isinstance(v, float) and math.isnan(v)) else _norm(v)
+                d[k] = _METHOD_SYN.get(raw, "value")
+            else:
+                d[k] = to_number(v)
+        if not d.get("name"):
+            continue
+        if d.get("freight_total") is None and d.get("other_total") is None:
+            problems.append(f"الشحنة «{d['name']}»: لا يوجد إجمالي شحن، فتجاهلتها.")
+            continue
+        d.setdefault("method", "value")
+        out.append(d)
+    return out, problems
+
+
+def allocate_shipments(products, shipments):
+    """
+    يوزّع إجمالي الشحن والتخليص في كل شحنة على منتجاتها، ويضع الشحن للوحدة في المنتج.
+    يعدّل المنتجات في مكانها (مرّر نسخاً). يعيد (تفاصيل الشحنات، تحذيرات).
+    """
+    warnings, info = [], []
+    by_name = {_norm(s["name"]): s for s in shipments}
+    groups = {}
+    for p in products:
+        sn = (p.get("shipment") or "").strip()
+        if not sn:
+            continue
+        sh = by_name.get(_norm(sn))
+        if sh is None:
+            warnings.append(f"«{p['name']}»: الشحنة «{sn}» غير موجودة في جدول الشحنات، فلم تُوزَّع عليه تكاليفها.")
+            continue
+        if not p.get("ship_qty") or p["ship_qty"] <= 0:
+            warnings.append(f"«{p['name']}»: لم تُدخل كمية الشحنة، فلم تُوزَّع عليه تكاليف الشحنة.")
+            continue
+        groups.setdefault(_norm(sn), []).append(p)
+
+    def basis(p, m):
+        q = p["ship_qty"]
+        if m == "value":
+            return q * p["unit_cost"]
+        if m == "weight":
+            return q * (p.get("weight") or 0.0)
+        if m == "volume":
+            return q * (p.get("volume") or 0.0)
+        return float(q)
+
+    for key, ps in groups.items():
+        sh = by_name[key]
+        method = sh.get("method") or "value"
+        used = method
+        if method in ("weight", "volume") and any(not p.get(method) for p in ps):
+            warnings.append(f"الشحنة «{sh['name']}»: اخترت التوزيع {METHODS[method]} لكن بعض منتجاتها بلا {'وزن' if method == 'weight' else 'حجم'}، فوزّعتها بالقيمة.")
+            used = "value"
+        bases = [basis(p, used) for p in ps]
+        if sum(bases) <= 0:
+            used = "units"
+            bases = [basis(p, "units") for p in ps]
+        tot = sum(bases)
+        freight = sh.get("freight_total") or 0.0
+        other = sh.get("other_total") or 0.0
+        rows = []
+        for p, b in zip(ps, bases):
+            share = b / tot
+            q = p["ship_qty"]
+            if p.get("shipping_per_unit"):
+                warnings.append(f"«{p['name']}»: كتبت له شحناً للوحدة وله شحنة أيضاً. اعتمدنا توزيع الشحنة وتجاهلنا الرقم اليدوي.")
+            ship_u = share * freight / q
+            other_u = share * other / q
+            p["shipping_per_unit"] = ship_u
+            p["other_per_unit"] = (p.get("other_per_unit") or 0.0) + other_u
+            if not p.get("origin") and sh.get("origin"):
+                p["origin"] = sh["origin"]
+            rows.append({"name": p["name"], "qty": q, "share_pct": share * 100.0, "ship_per_unit": ship_u, "other_per_unit": other_u})
+        info.append({
+            "name": sh["name"], "origin": sh.get("origin") or "", "method": used, "method_label": METHODS[used],
+            "freight": freight, "other": other, "units": sum(p["ship_qty"] for p in ps), "rows": rows,
+        })
+    return info, warnings
 
 
 def is_local(origin):
@@ -212,9 +338,11 @@ def _median(v):
     return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2.0
 
 
-def analyze_portfolio(products, store):
+def analyze_portfolio(products, store, shipments=None):
     if not products:
         raise ValueError("لا توجد منتجات.")
+    products = [dict(p) for p in products]
+    ship_info, ship_warn = allocate_shipments(products, shipments or [])
     vat_mode = store.get("vat_mode") or P.VAT_INCLUSIVE
     horizon = float(store.get("horizon_months") or 2.0)
     growth = float(store.get("growth_pct") or 0.0) / 100.0
@@ -223,7 +351,7 @@ def analyze_portfolio(products, store):
     budget = store.get("budget")
     space = store.get("storage_capacity")
     monthly_fixed = float(store.get("monthly_fixed") or 0.0)
-    warnings = []
+    warnings = list(ship_warn)
 
     rows = []
     for p in products:
@@ -363,6 +491,7 @@ def analyze_portfolio(products, store):
             "horizon": horizon, "budget_sens": budget_sens,
         },
         "origin_rows": origin_rows,
+        "shipments": ship_info,
         "median_roi": med_roi,
     }
     top = max(rows, key=lambda r: r["monthly_profit"])
@@ -484,10 +613,24 @@ def template_dataframe():
     import pandas as pd
 
     cols = [FIELDS[k][0] for k in FIELDS]
+    # الاسم، المنشأ، السعر، الشراء، شحن/وحدة، جمارك%، أخرى، مبيعات، مخزون، معلّقة، حساسية، شحنة، كمية الشحنة، وزن، حجم
     data = [
-        ["عطر رجالي", "فرنسا", 100, 40, 3, 5, 2, 110, 150, 0, 15],
-        ["ساعة ذكية", "الصين", 180, 70, 6, 5, 3, 60, 40, 10, 25],
-        ["حقيبة جلد", "تركيا", 220, 95, 8, 12, 4, 25, 120, 0, 10],
-        ["قهوة محمصة", "محلي", 60, 25, 0, 0, 1, 90, 30, 0, 5],
+        ["عطر رجالي", "فرنسا", 100, 40, None, 5, None, 110, 150, 0, 15, "شحنة فرنسا", 300, 0.4, 0.001],
+        ["ساعة ذكية", "الصين", 180, 70, None, 5, None, 60, 40, 10, 25, "شحنة الصين", 200, 0.2, 0.0006],
+        ["سماعة بلوتوث", "الصين", 90, 30, None, 5, None, 80, 20, 0, 20, "شحنة الصين", 150, 0.15, 0.0005],
+        ["حقيبة جلد", "تركيا", 220, 95, None, 12, None, 25, 120, 0, 10, "شحنة تركيا", 100, 1.2, 0.01],
+        ["قهوة محمصة", "محلي", 60, 25, 0, 0, 1, 90, 30, 0, 5, None, None, None, None],
+    ]
+    return pd.DataFrame(data, columns=cols)
+
+
+def template_shipments_dataframe():
+    import pandas as pd
+
+    cols = [SHIP_FIELDS[k][0] for k in SHIP_FIELDS]
+    data = [
+        ["شحنة فرنسا", "فرنسا", 900, 300, "بالقيمة"],
+        ["شحنة الصين", "الصين", 1800, 500, "بالوزن"],
+        ["شحنة تركيا", "تركيا", 800, 200, "بالحجم"],
     ]
     return pd.DataFrame(data, columns=cols)

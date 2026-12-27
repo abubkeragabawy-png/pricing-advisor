@@ -35,18 +35,55 @@ def _excel_bytes(sheets):
 
 
 def _blank_df():
-    return pd.DataFrame({l: pd.Series(dtype="object" if PF.FIELDS[k][0] in ("المنتج", "بلد المنشأ") else "float64")
+    return pd.DataFrame({l: pd.Series(dtype="object" if k in PF.TEXT_FIELDS else "float64")
                          for k, l in zip(PF.FIELDS, LABELS)})
+
+
+SHIP_LABELS = [PF.SHIP_FIELDS[k][0] for k in PF.SHIP_FIELDS]
+
+
+def _blank_ship_df():
+    return pd.DataFrame({l: pd.Series(dtype="object" if k in ("name", "origin", "method") else "float64")
+                         for k, l in zip(PF.SHIP_FIELDS, SHIP_LABELS)})
+
+
+def _ship_config():
+    return {
+        "الشحنة": st.column_config.TextColumn("الشحنة"),
+        "بلد المنشأ": st.column_config.TextColumn("بلد المنشأ"),
+        "إجمالي الشحن": st.column_config.NumberColumn("إجمالي الشحن", min_value=0.0),
+        "تخليص وترحيل (إجمالي)": st.column_config.NumberColumn("تخليص وترحيل (إجمالي)", min_value=0.0),
+        "طريقة التوزيع": st.column_config.SelectboxColumn("طريقة التوزيع", options=list(PF.METHODS.values()), default="بالقيمة"),
+    }
 
 
 def _col_config():
     cfg = {}
     for k, (label, _) in PF.FIELDS.items():
-        if k in ("name", "origin"):
+        if k in PF.TEXT_FIELDS:
             cfg[label] = st.column_config.TextColumn(label)
         else:
             cfg[label] = st.column_config.NumberColumn(label, min_value=0.0)
     return cfg
+
+
+def _ship_to_labels(df):
+    """يحوّل جدول الشحنات إلى الأعمدة العربية مع تسمية الطريقة، ليعرضه المحرر."""
+    out = df.copy()
+    mapping = {}
+    for c in out.columns:
+        k = PF._SHIP_SYN.get(PF._norm(c))
+        if k:
+            mapping[c] = PF.SHIP_FIELDS[k][0]
+    out = out.rename(columns=mapping)
+    if "طريقة التوزيع" in out.columns:
+        out["طريقة التوزيع"] = out["طريقة التوزيع"].map(
+            lambda v: PF.METHODS.get(PF._METHOD_SYN.get(PF._norm(v), "value"), "بالقيمة") if pd.notna(v) else "بالقيمة")
+    return out
+
+
+def _ship_from_labels(df):
+    return df
 
 
 def render():
@@ -59,27 +96,41 @@ def render():
 
     if "pf_df" not in ss:
         ss.pf_df = _blank_df()
+        ss.pf_ship_df = _blank_ship_df()
         ss.pf_file_id = None
         ss.pf_result = None
 
     # --- الإدخال
     c1, c2 = st.columns(2)
     tpl = PF.template_dataframe()
-    c1.download_button("⬇️ قالب Excel جاهز", _excel_bytes({"المنتجات": tpl}), "قالب المنتجات.xlsx",
+    tpl_ship = PF.template_shipments_dataframe()
+    c1.download_button("⬇️ قالب Excel جاهز", _excel_bytes({"المنتجات": tpl, "الشحنات": tpl_ship}), "قالب المنتجات.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch")
     if c2.button("🧪 جرّب بمثال", width="stretch"):
         ss.pf_df = tpl.copy()
+        ss.pf_ship_df = _ship_to_labels(tpl_ship)
         ss.pf_result = None
         ss.pf_ver = ss.get("pf_ver", 0) + 1
         st.rerun()
 
-    up = st.file_uploader("ارفع ملف المنتجات (Excel أو CSV)", type=["xlsx", "xls", "csv"])
+    up = st.file_uploader("ارفع ملف المنتجات (Excel أو CSV). إن كان فيه ورقة اسمها «الشحنات» قرأناها أيضاً.", type=["xlsx", "xls", "csv"])
     if up is not None:
         fid = (up.name, up.size)
         if ss.pf_file_id != fid:
             try:
-                df = pd.read_csv(up) if up.name.lower().endswith(".csv") else pd.read_excel(up)
-                ss.pf_df = df
+                if up.name.lower().endswith(".csv"):
+                    prod_df, ship_df = pd.read_csv(up), None
+                else:
+                    sheets = pd.read_excel(up, sheet_name=None)
+                    names = list(sheets)
+                    ship_name = next((n for n in names if "شحن" in str(n) or "shipment" in str(n).lower()), None)
+                    prod_name = next((n for n in names if n != ship_name and ("منتج" in str(n) or "product" in str(n).lower())), None)
+                    if prod_name is None:
+                        prod_name = next(n for n in names if n != ship_name)
+                    prod_df, ship_df = sheets[prod_name], (sheets[ship_name] if ship_name else None)
+                ss.pf_df = prod_df
+                if ship_df is not None:
+                    ss.pf_ship_df = _ship_to_labels(ship_df)
                 ss.pf_file_id = fid
                 ss.pf_result = None
                 ss.pf_ver = ss.get("pf_ver", 0) + 1
@@ -98,6 +149,18 @@ def render():
         width="stretch",
         column_config=_col_config() if list(ss.pf_df.columns) == LABELS else None,
         key=f"pf_editor_{ss.get('pf_ver', 0)}",
+    )
+
+    st.markdown("**جدول الشحنات** (اختياري: إن استوردت عدة منتجات في شحنة واحدة)")
+    st.caption(
+        "اكتب لكل شحنة إجمالي الشحن والتخليص مرة واحدة، ثم اكتب اسم الشحنة وكمية المنتج فيها في جدول المنتجات. "
+        "نوزّع التكلفة على المنتجات بالقيمة أو الوزن أو الحجم أو العدد. الوزن والحجم يُكتبان للوحدة الواحدة في جدول المنتجات. "
+        "الجمارك لا توزَّع، فتُحسب لكل منتج بنسبته."
+    )
+    ship_edit = st.data_editor(
+        ss.pf_ship_df, num_rows="dynamic", width="stretch",
+        column_config=_ship_config() if list(ss.pf_ship_df.columns) == SHIP_LABELS else None,
+        key=f"pf_ship_editor_{ss.get('pf_ver', 0)}",
     )
 
     # --- إعدادات المتجر
@@ -125,6 +188,8 @@ def render():
 
     if st.button("🔍 حلّل المحفظة", type="primary", width="stretch"):
         products, problems = PF.rows_from_dataframe(edited)
+        shipments, sprob = PF.shipments_from_dataframe(_ship_from_labels(ship_edit))
+        problems = list(problems) + sprob
         ss.pf_problems = problems
         if not products:
             ss.pf_result = None
@@ -135,7 +200,7 @@ def render():
                 "growth_pct": growth, "reorder_days": reorder, "stale_days": stale,
             }
             try:
-                ss.pf_result = PF.analyze_portfolio(products, store)
+                ss.pf_result = PF.analyze_portfolio(products, store, shipments)
             except Exception as e:  # noqa: BLE001
                 ss.pf_result = None
                 ss.pf_problems = list(problems) + [f"تعذر الحساب: {e}"]
@@ -232,6 +297,21 @@ def _show(a):
         })
         st.dataframe(ld, hide_index=True, width="stretch")
         st.caption("الجمارك تُحسب نسبةً من (الشراء + الشحن). نفترض أن ضريبة الاستيراد قابلة للاسترداد ولا تدخل في التكلفة.")
+
+    if a.get("shipments"):
+        with st.expander("توزيع تكاليف الشحنات على المنتجات"):
+            for sh in a["shipments"]:
+                st.markdown(
+                    f"**{sh['name']}** {('(' + sh['origin'] + ')') if sh['origin'] else ''}: شحن {A.fmt(sh['freight'], 0)} "
+                    f"+ تخليص وترحيل {A.fmt(sh['other'], 0)} ريال، {A.fmt(sh['units'], 0)} وحدة، التوزيع {sh['method_label']}."
+                )
+                st.dataframe(pd.DataFrame({
+                    "المنتج": [r["name"] for r in sh["rows"]],
+                    "الكمية": [round(r["qty"]) for r in sh["rows"]],
+                    "نصيبه %": [round(r["share_pct"], 1) for r in sh["rows"]],
+                    "شحن للوحدة": [round(r["ship_per_unit"], 2) for r in sh["rows"]],
+                    "تخليص للوحدة": [round(r["other_per_unit"], 2) for r in sh["rows"]],
+                }), hide_index=True, width="stretch")
 
     with st.expander("افتراضات مهمة"):
         st.markdown(

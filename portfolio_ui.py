@@ -68,22 +68,65 @@ def _col_config():
 
 
 def _ship_to_labels(df):
-    """يحوّل جدول الشحنات إلى الأعمدة العربية مع تسمية الطريقة، ليعرضه المحرر."""
-    out = df.copy()
-    mapping = {}
-    for c in out.columns:
-        k = PF._SHIP_SYN.get(PF._norm(c))
-        if k:
-            mapping[c] = PF.SHIP_FIELDS[k][0]
-    out = out.rename(columns=mapping)
-    if "طريقة التوزيع" in out.columns:
-        out["طريقة التوزيع"] = out["طريقة التوزيع"].map(
-            lambda v: PF.METHODS.get(PF._METHOD_SYN.get(PF._norm(v), "value"), "بالقيمة") if pd.notna(v) else "بالقيمة")
+    """يربط أعمدة جدول الشحنات (عربية أو إنجليزية) ويحوّلها إلى الأعمدة الموحّدة للمحرر."""
+    m = PF.suggest_mapping(list(df.columns), PF.SHIP_FIELDS)
+    out = PF.apply_mapping(df, m, PF.SHIP_FIELDS).reindex(columns=SHIP_LABELS)
+    out["طريقة التوزيع"] = out["طريقة التوزيع"].map(
+        lambda v: PF.METHODS.get(PF._METHOD_SYN.get(PF._norm(v), "value"), "بالقيمة") if pd.notna(v) else "بالقيمة")
+    for c in ("إجمالي الشحن", "تخليص وترحيل (إجمالي)"):
+        out[c] = pd.to_numeric(out[c], errors="coerce")
     return out
 
 
 def _ship_from_labels(df):
     return df
+
+
+def _rebuild_products():
+    """يبني جدول المنتجات من الملف الخام وربط الأعمدة الحالي، ويدمج الصفوف المتكررة إن وُجدت."""
+    ss = st.session_state
+    lab = PF.apply_mapping(ss.pf_raw, ss.pf_map)
+    ss.pf_dup = False
+    if PF.FIELDS["name"][0] in lab.columns and PF.has_duplicate_products(lab):
+        ss.pf_dup = True
+        lab = PF.aggregate_rows(lab, ss.get("pf_months", 1.0))
+    out = lab.reindex(columns=LABELS)
+    for k, l in zip(PF.FIELDS, LABELS):
+        if k in PF.TEXT_FIELDS:
+            out[l] = out[l].fillna("").astype(str)
+        else:
+            out[l] = pd.to_numeric(out[l].map(A.to_number), errors="coerce")
+    ss.pf_df = out
+    ss.pf_result = None
+    ss.pf_ver = ss.get("pf_ver", 0) + 1
+
+
+def _mapping_panel():
+    ss = st.session_state
+    if ss.get("pf_raw") is None:
+        return
+    cols = list(ss.pf_raw.columns)
+    missing = PF.missing_required_fields(ss.pf_map)
+    if missing:
+        st.warning("لم أتعرف على: " + "، ".join(missing) + ". اختر العمود المناسب من «ربط أعمدة ملفك» أدناه.")
+    if ss.get("pf_dup"):
+        st.info("ملفك فيه صفوف متكررة للمنتج نفسه (كأنها عمليات بيع). دمجتها في صف لكل منتج. اكتب عدد الأشهر التي يغطيها الملف لأحسب المبيعات الشهرية.")
+    with st.expander("🔗 ربط أعمدة ملفك", expanded=bool(missing)):
+        st.caption("اخترنا الأعمدة تلقائياً. صحّح أي اختيار خاطئ ثم اضغط «طبّق الربط».")
+        none = "— لا شيء —"
+        chosen = {}
+        for k in PF.FIELDS:
+            cur = ss.pf_map.get(k)
+            idx = (cols.index(cur) + 1) if cur in cols else 0
+            star = " *" if k in PF.REQUIRED else ""
+            v = st.selectbox(PF.FIELDS[k][0] + star, [none] + [str(c) for c in cols], index=idx, key=f"map_{k}_{ss.get('pf_map_ver', 0)}")
+            chosen[k] = None if v == none else cols[[str(c) for c in cols].index(v)]
+        months = st.number_input("كم شهراً يغطي الملف؟ (يُستخدم إذا تكررت المنتجات)", 0.5, 120.0, float(ss.get("pf_months", 1.0)), step=0.5, key="pf_months_in")
+        if st.button("✅ طبّق الربط"):
+            ss.pf_map = chosen
+            ss.pf_months = months
+            _rebuild_products()
+            st.rerun()
 
 
 def render():
@@ -98,6 +141,7 @@ def render():
         ss.pf_df = _blank_df()
         ss.pf_ship_df = _blank_ship_df()
         ss.pf_file_id = None
+        ss.pf_raw = None
         ss.pf_result = None
 
     # --- الإدخال
@@ -109,6 +153,7 @@ def render():
     if c2.button("🧪 جرّب بمثال", width="stretch"):
         ss.pf_df = tpl.copy()
         ss.pf_ship_df = _ship_to_labels(tpl_ship)
+        ss.pf_raw = None
         ss.pf_result = None
         ss.pf_ver = ss.get("pf_ver", 0) + 1
         st.rerun()
@@ -128,15 +173,19 @@ def render():
                     if prod_name is None:
                         prod_name = next(n for n in names if n != ship_name)
                     prod_df, ship_df = sheets[prod_name], (sheets[ship_name] if ship_name else None)
-                ss.pf_df = prod_df
+                ss.pf_raw = prod_df
+                ss.pf_map = PF.suggest_mapping(list(prod_df.columns))
+                ss.pf_map_ver = ss.get("pf_map_ver", 0) + 1
+                ss.pf_months = 1.0
+                _rebuild_products()
                 if ship_df is not None:
                     ss.pf_ship_df = _ship_to_labels(ship_df)
                 ss.pf_file_id = fid
-                ss.pf_result = None
-                ss.pf_ver = ss.get("pf_ver", 0) + 1
                 st.rerun()
             except Exception:  # noqa: BLE001
                 st.error("تعذرت قراءة الملف. تأكد أنه Excel أو CSV سليم، أو استخدم القالب.")
+
+    _mapping_panel()
 
     st.markdown("**جدول منتجاتك** (يمكنك التعديل والإضافة هنا مباشرة)")
     st.caption(

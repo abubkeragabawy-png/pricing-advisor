@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import difflib
 import math
 import re
 
@@ -26,7 +27,7 @@ FIELDS = {
     "shipping_per_unit": ("الشحن للوحدة", ["الشحن للوحدة", "الشحن", "شحن", "shipping", "freight"]),
     "customs_pct": ("الجمارك %", ["الجمارك %", "الجمارك", "جمارك", "نسبة الجمارك", "customs", "duty", "customs pct"]),
     "other_per_unit": ("مصاريف أخرى للوحدة", ["مصاريف أخرى للوحدة", "مصاريف اخرى", "تخليص", "الترحيل", "ترحيل", "other", "clearance", "handling"]),
-    "monthly_units": ("المبيعات الشهرية", ["المبيعات الشهرية", "المبيعات", "الكمية الشهرية", "مبيعات", "units", "monthly units", "sales"]),
+    "monthly_units": ("المبيعات الشهرية", ["المبيعات الشهرية", "المبيعات", "الكمية الشهرية", "مبيعات", "units", "monthly units"]),
     "stock_units": ("المخزون الحالي", ["المخزون الحالي", "المخزون", "مخزون", "stock", "inventory", "on hand"]),
     "waiting_orders": ("طلبات معلّقة", ["طلبات معلقة", "طلبات معلّقة", "طلبات غير ملباة", "backorder", "waiting orders", "pending orders"]),
     "drop_pct": ("نقص المبيعات لو رفعت السعر 10%", ["نقص المبيعات لو رفعت السعر 10%", "حساسية السعر", "حساسية", "drop", "price sensitivity"]),
@@ -54,6 +55,37 @@ SHIP_FIELDS = {
 REQUIRED = ["name", "selling_price", "unit_cost", "monthly_units"]
 NUMERIC = [k for k in FIELDS if k not in TEXT_FIELDS]
 LOCAL_WORDS = {"", "محلي", "محلى", "السعودية", "المملكة", "local", "ksa", "saudi", "saudi arabia"}
+
+# مرادفات إنجليزية وعربية إضافية لأسماء الأعمدة الشائعة في ملفات التجار
+_EXTRA = {
+    "name": ["product name", "product", "item name", "item", "title", "description", "اسم السلعة", "السلعة", "الصنف", "اسم الصنف"],
+    "origin": ["country of origin", "supplier country", "made in", "source country", "origin country", "sourcing country"],
+    "selling_price": ["retail price", "unit price", "sell price", "sales price", "selling price", "sale price", "sp", "سعر التجزئة", "سعر المبيع", "سعر البيع للوحدة", "price"],
+    "unit_cost": ["unit cost", "cost price", "cost per unit", "purchase cost", "purchase price", "buying price", "cogs", "supplier price", "سعر التكلفة", "تكلفة الوحدة", "سعر المورد"],
+    "shipping_per_unit": ["shipping cost", "freight per unit", "shipping per unit", "delivery cost", "freight cost", "تكلفة الشحن للوحدة"],
+    "customs_pct": ["customs duty", "import duty", "duty pct", "duty rate", "tariff", "tariff rate", "customs rate", "customs pct", "رسوم جمركية", "الرسوم الجمركية"],
+    "other_per_unit": ["other costs", "other cost", "clearance cost", "handling cost", "misc cost", "misc", "مصاريف اخرى", "تكاليف اخرى"],
+    "monthly_units": ["units sold", "qty sold", "quantity sold", "sales qty", "sales quantity", "monthly sales", "monthly qty", "units per month", "number of units sold", "sold", "الكمية المباعة", "عدد المبيعات", "المباع"],
+    "stock_units": ["closing stock", "stock on hand", "current stock", "in stock", "quantity on hand", "on hand qty", "qoh", "hand in stock", "stock", "الرصيد", "الكمية المتوفرة", "المتوفر"],
+    "waiting_orders": ["back order", "backorders", "pending qty", "unfulfilled orders", "waiting list"],
+    "drop_pct": ["price elasticity", "demand drop", "sales drop"],
+    "shipment": ["shipment name", "shipment no", "batch", "lot", "container no", "container number", "po number", "po no", "رقم البوليصة"],
+    "ship_qty": ["shipment quantity", "quantity imported", "ordered qty", "purchase qty", "qty purchased", "order qty", "quantity ordered", "الكمية المطلوبة"],
+    "weight": ["unit weight", "weight kg", "weight (kg)", "weight per unit", "الوزن بالكيلو"],
+    "volume": ["unit volume", "cbm per unit", "volume per unit", "volume m3"],
+}
+for _k, _v in _EXTRA.items():
+    FIELDS[_k][1].extend(_v)
+_EXTRA_SHIP = {
+    "name": ["shipment name", "shipment id", "shipment no", "container", "batch"],
+    "origin": ["country of origin", "supplier country", "from country"],
+    "freight_total": ["freight cost", "shipping cost", "total freight", "total shipping", "freight charges", "shipping charges", "إجمالي تكلفة الشحن"],
+    "other_total": ["clearance cost", "handling cost", "other costs", "total other", "clearance and transport", "other charges"],
+    "method": ["allocation method", "split by", "allocate by", "distribution method"],
+}
+for _k, _v in _EXTRA_SHIP.items():
+    SHIP_FIELDS[_k][1].extend(_v)
+
 
 DEFAULT_DROP = 15.0
 
@@ -129,6 +161,135 @@ _SHIP_SYN = {}
 for _k, (_label, _syns) in SHIP_FIELDS.items():
     for _s in [_label] + _syns:
         _SHIP_SYN[_norm(_s)] = _k
+
+
+# كلمات في اسم العمود تدل أنه ليس الحقل المقصود (مجاميع، تواريخ، تصنيفات...)
+_BAD_TOKENS = {"id", "date", "category", "total", "revenue", "profit", "amount", "status", "rating", "رقم", "تاريخ", "الفئة", "التصنيف", "الاجمالي", "اجمالي", "الربح", "الايراد"}
+_FIELD_BLOCK = {
+    "selling_price": {"cost", "purchase", "buying", "supplier", "تكلفه", "الشراء", "المورد"},
+    "unit_cost": {"retail", "selling", "sale", "sales", "البيع", "التجزئه"},
+}
+
+
+def _tokens(s):
+    return [t for t in re.split(r"[^0-9a-z\u0600-\u06ff%\u00b3]+", _norm(s)) if t]
+
+
+def suggest_mapping(columns, fields=None):
+    """
+    يقترح لكل حقل العمود المناسب من أعمدة الملف (أسماء عربية أو إنجليزية بصيغ مختلفة).
+    يعيد {الحقل: اسم العمود أو None}.
+    """
+    fields = fields or FIELDS
+    cands = []
+    for c in columns:
+        cs, ct = _norm(c), set(_tokens(c))
+        for k, (label, syns) in fields.items():
+            best = 0.0
+            for syn in [label] + list(syns):
+                sn = _norm(syn)
+                st = set(_tokens(sn))
+                if not st:
+                    continue
+                if cs == sn:
+                    sc = 1.0
+                else:
+                    if ct & _BAD_TOKENS and not (st & _BAD_TOKENS):
+                        continue
+                    if ct & _FIELD_BLOCK.get(k, set()):
+                        continue
+                    if st <= ct:
+                        sc = 0.8 + 0.04 * len(st)
+                    else:
+                        r = difflib.SequenceMatcher(None, cs, sn).ratio()
+                        sc = r * 0.9 if r >= 0.88 else 0.0
+                best = max(best, sc)
+            if best >= 0.8:
+                cands.append((best, str(c), k))
+    cands.sort(key=lambda x: (-x[0], x[1], x[2]))
+    out, used_cols = {k: None for k in fields}, set()
+    for sc, c, k in cands:
+        if out[k] is None and c not in used_cols:
+            out[k] = c
+            used_cols.add(c)
+    # أعد أسماء الأعمدة بأنواعها الأصلية
+    orig = {str(c): c for c in columns}
+    return {k: (orig[v] if v is not None else None) for k, v in out.items()}
+
+
+def apply_mapping(df, mapping, fields=None):
+    """جدول جديد بأعمدة عربية موحّدة، من الأعمدة التي ربطناها فقط."""
+    import pandas as pd
+
+    fields = fields or FIELDS
+    data = {}
+    for k, col in mapping.items():
+        if col is not None and col in df.columns:
+            data[fields[k][0]] = df[col].values
+    return pd.DataFrame(data)
+
+
+def missing_required_fields(mapping):
+    return [FIELDS[k][0] for k in REQUIRED if mapping.get(k) is None]
+
+
+def has_duplicate_products(df):
+    col = FIELDS["name"][0]
+    if col not in df.columns:
+        return False
+    names = df[col].dropna().astype(str).str.strip()
+    names = names[names != ""]
+    return bool(names.duplicated().any())
+
+
+def aggregate_rows(df, months=1.0):
+    """
+    يدمج صفوف المنتج المتكررة (مثل سجل عمليات بيع) في صف واحد لكل منتج:
+    المبيعات = المجموع ÷ عدد الأشهر، والمخزون = آخر قيمة، والباقي متوسط مرجّح بالمبيعات.
+    """
+    import pandas as pd
+
+    months = max(float(months or 1.0), 0.1)
+    lab = {k: FIELDS[k][0] for k in FIELDS}
+    d = df.copy()
+    nm = lab["name"]
+    d[nm] = d[nm].astype(str).str.strip()
+    for k in NUMERIC:
+        if lab[k] in d.columns:
+            d[lab[k]] = d[lab[k]].map(to_number)
+    uc = lab["monthly_units"]
+    out = []
+    for name, g in d.groupby(nm, sort=False):
+        if not name:
+            continue
+        row = {nm: name}
+        w = g[uc].fillna(0.0) if uc in g.columns else None
+        for k in FIELDS:
+            c = lab[k]
+            if k == "name" or c not in g.columns:
+                continue
+            col = g[c]
+            if k in TEXT_FIELDS:
+                vals = [str(v) for v in col.dropna() if str(v).strip()]
+                row[c] = vals[0] if vals else ""
+            elif k == "monthly_units":
+                row[c] = col.fillna(0.0).sum() / months
+            elif k in ("stock_units", "waiting_orders"):
+                v = col.dropna()
+                row[c] = v.iloc[-1] if len(v) else None
+            elif k == "ship_qty":
+                v = col.dropna()
+                row[c] = v.sum() if len(v) else None
+            else:
+                v = col.dropna()
+                if not len(v):
+                    row[c] = None
+                elif w is not None and w.loc[v.index].sum() > 0:
+                    row[c] = float((v * w.loc[v.index]).sum() / w.loc[v.index].sum())
+                else:
+                    row[c] = float(v.mean())
+        out.append(row)
+    return pd.DataFrame(out)
 
 
 def shipments_from_dataframe(df):

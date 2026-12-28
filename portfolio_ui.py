@@ -296,19 +296,33 @@ def _show(a):
 
     st.markdown("### منتجاتك مرتبة بالأرباح")
     rows = sorted(a["rows"], key=lambda r: -r["monthly_profit"])
-    tbl = pd.DataFrame({
+    def _test_label(r):
+        if r["price_action"] == "impossible":
+            return "راجع التكلفة"
+        if r["price_action"] == "keep":
+            return "أبقِ سعرك"
+        return f"{r['test_price']:.0f} ({(r['test_price'] / r['price'] - 1) * 100:+.0f}%)"
+
+    full_tbl = pd.DataFrame({
         "المنتج": [r["name"] for r in rows],
         "الحالة": [KLASS.get(r["klass"], "") + (" 📦" if r["stale"] else "") + (" ⏳" if r["low_stock"] else "") for r in rows],
-        "التكلفة الواصلة": [round(r["landed"]["total"], 2) for r in rows],
+        "سعر البيع الحالي": [round(r["price"], 2) for r in rows],
+        "سعر التجربة المقترح": [_test_label(r) for r in rows],
+        "الوحدات شهرياً": [round(r["units"], 1) for r in rows],
         "ربح الوحدة": [round(r["unit_profit"], 2) for r in rows],
-        "الهامش %": [round(r["margin_pct"], 1) if r["margin_pct"] is not None else None for r in rows],
-        "ربح كل ريال مستثمر": [round(r["roi"], 2) if r["roi"] is not None else None for r in rows],
         "الربح الشهري": [round(r["monthly_profit"]) for r in rows],
         "أيام المخزون": [round(r["cover_days"]) if r["cover_days"] is not None else None for r in rows],
+        "أثر التجربة (ريال/شهر)": [round(r["price_gain"]) if r["price_action"] in ("raise", "lower") else 0 for r in rows],
+        "التكلفة الواصلة": [round(r["landed"]["total"], 2) for r in rows],
+        "الهامش %": [round(r["margin_pct"], 1) if r["margin_pct"] is not None else None for r in rows],
+        "ربح كل ريال مستثمر": [round(r["roi"], 2) if r["roi"] is not None else None for r in rows],
         "أقل سعر آمن": [round(r["floor"], 2) if r["floor"] is not None else None for r in rows],
     })
+    compact = ["المنتج", "الحالة", "سعر البيع الحالي", "سعر التجربة المقترح", "الوحدات شهرياً", "ربح الوحدة", "الربح الشهري", "أيام المخزون"]
+    show_full = st.checkbox("إظهار كل التفاصيل (الهامش، التكلفة الواصلة، أقل سعر آمن...)", key="pf_full")
+    tbl = full_tbl if show_full else full_tbl[compact]
     st.dataframe(tbl, hide_index=True, width="stretch")
-    st.caption("⭐ نجم: ربحه الشهري وعائده على المال فوق المتوسط. 🌱 واعد: عائده جيد ومبيعاته قليلة. 📦 راكد. ⏳ قرب النفاد.")
+    st.caption("سعر التجربة: خطوة لا تتجاوز 10% نحو الأفضل بحسب تقديرنا، جرّبها أسبوعين ثم قرّر. ⭐ نجم: ربحه الشهري وعائده على المال فوق المتوسط. 🌱 واعد: عائده جيد ومبيعاته قليلة. 📦 راكد. ⏳ قرب النفاد.")
     st.bar_chart(pd.DataFrame({"الربح الشهري": [r["monthly_profit"] for r in rows]}, index=[r["name"] for r in rows]))
 
     pl = a["plan"]
@@ -387,7 +401,7 @@ def _show(a):
     st.text_area("ملخص", PF.summary_text(a), height=220, label_visibility="collapsed")
     st.download_button(
         "⬇️ نزّل التحليل (Excel)",
-        _excel_bytes({"المنتجات": tbl, "خطة الشراء": plan_df, "التكلفة الواصلة": ld,
+        _excel_bytes({"المنتجات": full_tbl, "خطة الشراء": plan_df, "التكلفة الواصلة": ld,
                       "التوصيات": pd.DataFrame({"النوع": [r["title"] for r in a["recommendations"]],
                                                 "التوصية": [r["text"] for r in a["recommendations"]]})}),
         "تحليل المحفظة.xlsx",

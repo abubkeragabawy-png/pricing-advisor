@@ -96,7 +96,7 @@ def _rebuild_products():
         if k in PF.TEXT_FIELDS:
             out[l] = out[l].fillna("").astype(str)
         else:
-            out[l] = pd.to_numeric(out[l].map(A.to_number), errors="coerce")
+            out[l] = pd.to_numeric(out[l].map(A.to_number), errors="coerce").round(2)
     ss.pf_df = out
     ss.pf_result = None
     ss.pf_ver = ss.get("pf_ver", 0) + 1
@@ -108,6 +108,8 @@ def _mapping_panel():
         return
     cols = list(ss.pf_raw.columns)
     missing = PF.missing_required_fields(ss.pf_map)
+    if ss.get("pf_cost_est"):
+        missing = [m for m in missing if m != PF.FIELDS["unit_cost"][0]]
     if missing:
         st.warning("لم أتعرف على: " + "، ".join(missing) + ". اختر العمود المناسب من «ربط أعمدة ملفك» أدناه.")
     if ss.get("pf_cost_est"):

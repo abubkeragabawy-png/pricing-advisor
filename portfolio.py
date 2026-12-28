@@ -571,6 +571,9 @@ def analyze_portfolio(products, store, shipments=None):
             "floor": floor, "monthly_profit": monthly_profit, "roi": roi,
             "stock_value": stock * L["total"], "cover_days": cover,
             "drop_pct": drop, "drop_assumed": drop_assumed, "invested_monthly": invested,
+            "net_price": eco["net_revenue"], "vat_amount": eco["vat"],
+            "fees_amount": sum(i["amount"] for i in eco["items"]) - L["total"],
+            "test_unit_profit": eco["profit"], "test_units": units,
         }
         # مراجعة السعر
         row["price_action"] = "keep"
@@ -588,7 +591,8 @@ def analyze_portfolio(products, store, shipments=None):
                 total_new = e_new["profit"] * P.demand_at(cand, price, units, el)
                 gain = total_new - monthly_profit
                 if gain >= max(50.0, 0.03 * abs(monthly_profit)):
-                    row.update(price_action="raise" if cand > price else "lower", test_price=cand, price_gain=gain)
+                    row.update(price_action="raise" if cand > price else "lower", test_price=cand, price_gain=gain,
+                               test_unit_profit=e_new["profit"], test_units=P.demand_at(cand, price, units, el))
         elif floor is None:
             row["price_action"] = "impossible"
         # تحذيرات نقص بيانات الاستيراد
@@ -752,7 +756,7 @@ def recommendations(a, store):
             "kind": "price", "title": "مراجعة السعر",
             "text": (
                 f"«{r['name']}»: {verb} السعر من {fmt(r['price'], 0)} إلى {fmt(r['test_price'], 0)} ريال تجربةً لأسبوعين. "
-                f"الأثر التقديري {fmt(r['price_gain'], 0)} ريال شهرياً" + (" (بافتراض حساسية 15%)." if r["drop_assumed"] else ".")
+                f"ربح إضافي متوقع نحو {fmt(r['price_gain'], 0)} ريال شهرياً، بافتراض أن مبيعاتك تقل {fmt(r['drop_pct'], 0)}% إذا رفعت السعر 10%" + (" (تخمين نؤكده بالتجربة)." if r["drop_assumed"] else ".")
             ),
         })
 
@@ -829,3 +833,28 @@ def template_shipments_dataframe():
         ["شحنة تركيا", "تركيا", 800, 200, "بالحجم"],
     ]
     return pd.DataFrame(data, columns=cols)
+
+
+def explain_product(r, vat_label=""):
+    """شرح بالكلام البسيط لمنتج واحد."""
+    L = []
+    L.append(f"تبيع «{r['name']}» بسعر {fmt(r['price'], 2)} ريال.")
+    if r.get("vat_amount", 0) > 0.005:
+        L.append(f"بعد خصم الضريبة ({fmt(r['vat_amount'], 2)}) يبقى لك {fmt(r['net_price'], 2)} ريال.")
+    L.append(f"تكلفة القطعة عليك واصلةً إلى مخزنك {fmt(r['landed']['total'], 2)} ريال" + (f"، ومعها عمولات وإعلانات ومرتجعات نحو {fmt(r['fees_amount'], 2)} ريال." if r.get("fees_amount", 0) > 0.005 else "."))
+    L.append(f"فيبقى ربح القطعة {fmt(r['unit_profit'], 2)} ريال.")
+    L.append(f"وتبيع نحو {fmt(r['units'], 1)} قطعة شهرياً، فربحك الشهري {fmt(r['monthly_profit'], 0)} ريال.")
+    if r["price_action"] in ("raise", "lower"):
+        verb = "ارفع" if r["price_action"] == "raise" else "اخفض"
+        pct = (r["test_price"] / r["price"] - 1) * 100
+        L.append(f"الاقتراح: {verb} السعر تجربةً لأسبوعين إلى {fmt(r['test_price'], 0)} ريال ({pct:+.0f}%).")
+        rule = f"نفترض أن مبيعات هذا المنتج تقل {fmt(r['drop_pct'], 0)}% كلما رفعت السعر 10% (والعكس إذا خفضته)"
+        L.append(rule + (f"، فتنقص إلى نحو {fmt(r['test_units'], 1)} قطعة شهرياً." if r["test_units"] < r["units"] else f"، فتزيد إلى نحو {fmt(r['test_units'], 1)} قطعة شهرياً."))
+        L.append(f"لكن ربح القطعة يصير {fmt(r['test_unit_profit'], 2)} ريال، فيصبح ربحك الشهري نحو {fmt(r['test_unit_profit'] * r['test_units'], 0)} ريال.")
+        L.append(f"الربح الإضافي المتوقع = {fmt(r['price_gain'], 0)} ريال شهرياً فوق ربحك الحالي.")
+        L.append("هذا تقدير، والتجربة وحدها تؤكده: إن نقصت مبيعاتك أكثر من المتوقع فارجع للسعر القديم.")
+    elif r["price_action"] == "keep":
+        L.append("سعرك الحالي مناسب، ولا نرى تغييراً يستحق التجربة.")
+    else:
+        L.append("لا يغطي أي سعر معقول تكلفتك؛ راجع تكلفة الشراء أولاً.")
+    return L

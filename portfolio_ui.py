@@ -276,6 +276,10 @@ def render():
     _show(a)
 
 
+def A_explain(r):
+    return PF.explain_product(r)
+
+
 def _show(a):
     st.divider()
     st.subheader("النتيجة")
@@ -311,18 +315,29 @@ def _show(a):
         "الوحدات شهرياً": [round(r["units"], 1) for r in rows],
         "ربح الوحدة": [round(r["unit_profit"], 2) for r in rows],
         "الربح الشهري": [round(r["monthly_profit"]) for r in rows],
-        "أيام المخزون": [round(r["cover_days"]) if r["cover_days"] is not None else None for r in rows],
-        "أثر التجربة (ريال/شهر)": [round(r["price_gain"]) if r["price_action"] in ("raise", "lower") else 0 for r in rows],
+                "أيام المخزون": [round(r["cover_days"]) if r["cover_days"] is not None else None for r in rows],
+        "ربح إضافي متوقع (ريال/شهر)": [round(r["price_gain"]) if r["price_action"] in ("raise", "lower") else 0 for r in rows],
         "التكلفة الواصلة": [round(r["landed"]["total"], 2) for r in rows],
         "الهامش %": [round(r["margin_pct"], 1) if r["margin_pct"] is not None else None for r in rows],
         "ربح كل ريال مستثمر": [round(r["roi"], 2) if r["roi"] is not None else None for r in rows],
         "أقل سعر آمن": [round(r["floor"], 2) if r["floor"] is not None else None for r in rows],
     })
-    compact = ["المنتج", "الحالة", "سعر البيع الحالي", "سعر التجربة المقترح", "الوحدات شهرياً", "ربح الوحدة", "الربح الشهري", "أيام المخزون"]
+    compact = ["المنتج", "الحالة", "سعر البيع الحالي", "سعر التجربة المقترح", "الوحدات شهرياً", "ربح الوحدة", "الربح الشهري", "ربح إضافي متوقع (ريال/شهر)", "أيام المخزون"]
     show_full = st.checkbox("إظهار كل التفاصيل (الهامش، التكلفة الواصلة، أقل سعر آمن...)", key="pf_full")
     tbl = full_tbl if show_full else full_tbl[compact]
     st.dataframe(tbl, hide_index=True, width="stretch")
-    st.caption("سعر التجربة: خطوة لا تتجاوز 10% نحو الأفضل بحسب تقديرنا، جرّبها أسبوعين ثم قرّر. ⭐ نجم: ربحه الشهري وعائده على المال فوق المتوسط. 🌱 واعد: عائده جيد ومبيعاته قليلة. 📦 راكد. ⏳ قرب النفاد.")
+    with st.expander("📖 كيف أقرأ هذا الجدول؟ (بكلام بسيط)"):
+        st.markdown(
+            "- **ربح الوحدة**: ما يبقى لك من كل قطعة تبيعها، بعد الضريبة وتكلفة القطعة وعمولاتك وإعلاناتك.\n"
+            "- **الربح الشهري**: ربح الوحدة × عدد القطع التي تبيعها في الشهر.\n"
+            "- **سعر التجربة المقترح**: سعر جديد جرّبه أسبوعين فقط، لا تغيّر به كل شيء.\n"
+            "- **ربح إضافي متوقع**: كم ريالاً ستربح زيادةً على ربحك الحالي كل شهر إذا اعتمدت سعر التجربة.\n"
+            "- **افتراض مهم**: إذا رفعت السعر 10% نفترض أن مبيعاتك تقل 15% (والعكس عند الخفض). هذا تخمين، والتجربة هي التي تؤكده؛ ولهذا تجد الربح الإضافي أقل من لو بقيت المبيعات كما هي.\n"
+            "- ⭐ نجم: ربحه الشهري وعائده فوق المتوسط. 🌱 واعد: عائده جيد ومبيعاته قليلة. 📦 راكد: مخزونه يكفي مدة طويلة. ⏳ قرب النفاد."
+        )
+    pick = st.selectbox("🔎 اشرح لي حساب منتج بالتفصيل", [r["name"] for r in rows], key="pf_explain")
+    rr = next(r for r in rows if r["name"] == pick)
+    st.info("\n\n".join(A_explain(rr)))
     st.bar_chart(pd.DataFrame({"الربح الشهري": [r["monthly_profit"] for r in rows]}, index=[r["name"] for r in rows]))
 
     pl = a["plan"]

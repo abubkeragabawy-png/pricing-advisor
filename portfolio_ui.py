@@ -90,6 +90,7 @@ def _rebuild_products():
     if PF.FIELDS["name"][0] in lab.columns and PF.has_duplicate_products(lab):
         ss.pf_dup = True
         lab = PF.aggregate_rows(lab, ss.get("pf_months", 1.0))
+    lab, ss.pf_cost_est = PF.fill_estimated_cost(lab, ss.get("pf_cost_pct", 0.0))
     out = lab.reindex(columns=LABELS)
     for k, l in zip(PF.FIELDS, LABELS):
         if k in PF.TEXT_FIELDS:
@@ -109,6 +110,10 @@ def _mapping_panel():
     missing = PF.missing_required_fields(ss.pf_map)
     if missing:
         st.warning("لم أتعرف على: " + "، ".join(missing) + ". اختر العمود المناسب من «ربط أعمدة ملفك» أدناه.")
+    if ss.get("pf_cost_est"):
+        st.warning(f"تنبيه: سعر الشراء لـ {ss.pf_cost_est} صف مقدَّر بنسبة {ss.get('pf_cost_pct', 0):.0f}% من سعر البيع وليس رقماً حقيقياً. الأرباح والتوصيات هنا تقريبية، فاستبدله بالتكلفة الفعلية قبل أي قرار.")
+    if ss.get("pf_months_auto"):
+        st.info(f"قدّرتُ من عمود التاريخ أن الملف يغطي نحو {ss.pf_months_auto:g} شهراً. عدّل الرقم إن كان خطأ.")
     if ss.get("pf_dup"):
         st.info("ملفك فيه صفوف متكررة للمنتج نفسه (كأنها عمليات بيع). دمجتها في صف لكل منتج. اكتب عدد الأشهر التي يغطيها الملف لأحسب المبيعات الشهرية.")
     with st.expander("🔗 ربط أعمدة ملفك", expanded=bool(missing)):
@@ -121,10 +126,14 @@ def _mapping_panel():
             star = " *" if k in PF.REQUIRED else ""
             v = st.selectbox(PF.FIELDS[k][0] + star, [none] + [str(c) for c in cols], index=idx, key=f"map_{k}_{ss.get('pf_map_ver', 0)}")
             chosen[k] = None if v == none else cols[[str(c) for c in cols].index(v)]
-        months = st.number_input("كم شهراً يغطي الملف؟ (يُستخدم إذا تكررت المنتجات)", 0.5, 120.0, float(ss.get("pf_months", 1.0)), step=0.5, key="pf_months_in")
+        cost_pct = st.number_input(
+            "لا يوجد عمود تكلفة؟ اكتب تكلفة تقديرية كنسبة % من سعر البيع (اتركها 0 إن كانت عندك التكلفة)",
+            0.0, 100.0, float(ss.get("pf_cost_pct", 0.0)), step=5.0, key="pf_cost_in")
+        months = st.number_input("كم شهراً يغطي الملف؟ (يُستخدم إذا تكررت المنتجات)", 0.5, 120.0, float(ss.get("pf_months", 1.0)), step=0.5, key=f"pf_months_in_{ss.get('pf_map_ver', 0)}")
         if st.button("✅ طبّق الربط"):
             ss.pf_map = chosen
             ss.pf_months = months
+            ss.pf_cost_pct = cost_pct
             _rebuild_products()
             st.rerun()
 
@@ -176,7 +185,9 @@ def render():
                 ss.pf_raw = prod_df
                 ss.pf_map = PF.suggest_mapping(list(prod_df.columns))
                 ss.pf_map_ver = ss.get("pf_map_ver", 0) + 1
-                ss.pf_months = 1.0
+                ss.pf_cost_pct = 0.0
+                ss.pf_months_auto = PF.detect_months(prod_df)
+                ss.pf_months = ss.pf_months_auto or 1.0
                 _rebuild_products()
                 if ship_df is not None:
                     ss.pf_ship_df = _ship_to_labels(ship_df)

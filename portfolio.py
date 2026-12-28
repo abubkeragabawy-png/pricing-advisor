@@ -32,7 +32,7 @@ FIELDS = {
     "waiting_orders": ("طلبات معلّقة", ["طلبات معلقة", "طلبات معلّقة", "طلبات غير ملباة", "backorder", "waiting orders", "pending orders"]),
     "drop_pct": ("نقص المبيعات لو رفعت السعر 10%", ["نقص المبيعات لو رفعت السعر 10%", "حساسية السعر", "حساسية", "drop", "price sensitivity"]),
     "shipment": ("الشحنة", ["الشحنة", "رقم الشحنة", "اسم الشحنة", "shipment", "shipment id", "container"]),
-    "ship_qty": ("كمية الشحنة", ["كمية الشحنة", "الكمية المستوردة", "كمية الاستيراد", "ship qty", "shipment qty", "qty"]),
+    "ship_qty": ("كمية الشحنة", ["كمية الشحنة", "الكمية المستوردة", "كمية الاستيراد", "ship qty", "shipment qty"]),
     "weight": ("الوزن للوحدة (كجم)", ["الوزن للوحدة (كجم)", "الوزن", "وزن الوحدة", "weight", "kg"]),
     "volume": ("الحجم للوحدة (م³)", ["الحجم للوحدة (م³)", "الحجم", "حجم الوحدة", "volume", "cbm", "m3"]),
 }
@@ -65,7 +65,7 @@ _EXTRA = {
     "shipping_per_unit": ["shipping cost", "freight per unit", "shipping per unit", "delivery cost", "freight cost", "تكلفة الشحن للوحدة"],
     "customs_pct": ["customs duty", "import duty", "duty pct", "duty rate", "tariff", "tariff rate", "customs rate", "customs pct", "رسوم جمركية", "الرسوم الجمركية"],
     "other_per_unit": ["other costs", "other cost", "clearance cost", "handling cost", "misc cost", "misc", "مصاريف اخرى", "تكاليف اخرى"],
-    "monthly_units": ["units sold", "qty sold", "quantity sold", "sales qty", "sales quantity", "monthly sales", "monthly qty", "units per month", "number of units sold", "sold", "الكمية المباعة", "عدد المبيعات", "المباع"],
+    "monthly_units": ["quantity", "qty", "units sold", "qty sold", "quantity sold", "sales qty", "sales quantity", "monthly sales", "monthly qty", "units per month", "number of units sold", "sold", "الكمية المباعة", "عدد المبيعات", "المباع"],
     "stock_units": ["closing stock", "stock on hand", "current stock", "in stock", "quantity on hand", "on hand qty", "qoh", "hand in stock", "stock", "الرصيد", "الكمية المتوفرة", "المتوفر"],
     "waiting_orders": ["back order", "backorders", "pending qty", "unfulfilled orders", "waiting list"],
     "drop_pct": ["price elasticity", "demand drop", "sales drop"],
@@ -166,6 +166,7 @@ for _k, (_label, _syns) in SHIP_FIELDS.items():
 # كلمات في اسم العمود تدل أنه ليس الحقل المقصود (مجاميع، تواريخ، تصنيفات...)
 _BAD_TOKENS = {"id", "date", "category", "total", "revenue", "profit", "amount", "status", "rating", "رقم", "تاريخ", "الفئة", "التصنيف", "الاجمالي", "اجمالي", "الربح", "الايراد"}
 _FIELD_BLOCK = {
+    "name": {"customer", "supplier", "client", "buyer", "vendor", "عميل", "مورد", "العميل", "المورد", "الزبون"},
     "selling_price": {"cost", "purchase", "buying", "supplier", "تكلفه", "الشراء", "المورد"},
     "unit_cost": {"retail", "selling", "sale", "sales", "البيع", "التجزئه"},
 }
@@ -231,6 +232,39 @@ def apply_mapping(df, mapping, fields=None):
 
 def missing_required_fields(mapping):
     return [FIELDS[k][0] for k in REQUIRED if mapping.get(k) is None]
+
+
+def detect_months(df):
+    """يقدّر عدد الأشهر التي يغطيها الملف من أول عمود تاريخ فيه، أو None."""
+    import pandas as pd
+
+    for c in df.columns:
+        if any(t in _tokens(c) for t in ("date", "تاريخ", "day", "month", "الشهر", "التاريخ")):
+            try:
+                d = pd.to_datetime(df[c], errors="coerce")
+            except Exception:  # noqa: BLE001
+                continue
+            d = d.dropna()
+            if len(d) >= 2 and d.nunique() >= 2:
+                days = (d.max() - d.min()).days + 1
+                m = max(days / 30.44, 1.0)
+                return round(m * 2) / 2.0
+    return None
+
+
+def fill_estimated_cost(df, cost_pct):
+    """يملأ سعر الشراء الناقص بنسبة تقديرية من سعر البيع. يعيد (الجدول، عدد الصفوف المقدّرة)."""
+    price_c, cost_c = FIELDS["selling_price"][0], FIELDS["unit_cost"][0]
+    if not cost_pct or cost_pct <= 0 or price_c not in df.columns:
+        return df, 0
+    d = df.copy()
+    if cost_c not in d.columns:
+        d[cost_c] = None
+    price = d[price_c].map(to_number)
+    cost = d[cost_c].map(to_number)
+    mask = cost.isna() & price.notna()
+    d[cost_c] = cost.where(~mask, price * float(cost_pct) / 100.0)
+    return d, int(mask.sum())
 
 
 def has_duplicate_products(df):
